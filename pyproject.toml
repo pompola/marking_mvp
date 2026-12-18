@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "marking-ocr"
+version = "1.0.0"
+description = "MVP: автоматическое считывание маркировки прокатных листов (камера ГД42)"
+requires-python = ">=3.10"
+
+[project.scripts]
+marking-ocr = "marking_ocr.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

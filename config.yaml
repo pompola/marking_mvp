@@ -1,0 +1,204 @@
+# ============================================================================
+#  Единый конфигурационный файл (FR-13): пути, пороги, шаблоны полей, seed.
+#  Все регулярные выражения применяются к "канонической" строке: ВЕРХНИЙ регистр,
+#  кириллические двойники латиницы (В/B, К/K, Р/P, ...) сведены к латинице,
+#  "Х"/"×" -> "X". Поэтому в шаблонах пишите латинские буквы там, где символ
+#  визуально совпадает с кириллическим.
+# ============================================================================
+seed: 42
+
+paths:
+  images_dir: data/raw/images            # сюда распаковать архив из 2 906 фотографий
+  work_dir: data/processed
+  annotations_csv: data/annotations/annotations.csv   # разметка на уровне изображения
+  lines_csv: data/annotations/lines.csv                # разметка строк (рамка + текст)
+  reference_csv: data/reference/sheets_reference.csv   # имитация учётной системы
+  models_dir: models
+  outputs_dir: outputs
+
+# ----------------------------------------------------------------------------
+# Имена файлов. Формат: «Труба №18986 Плавка №2023-В303529 Лист №192401002.jpg»
+# (допустимы также разделители _ и -, знак № необязателен). Если инвентаризация покажет другой формат - правится здесь.
+# ----------------------------------------------------------------------------
+filename:
+  regex: '^Труба[\s_№#-]*(?P<pipe_id>[^\s_]+)[\s_-]+Плавка[\s_№#-]*(?P<melt>[^\s_]+)[\s_-]+Лист[\s_№#-]*(?P<sheet>[^\s_.]+)\.(?:jpe?g|png|bmp)$'
+  year_prefix_regex: '^(?P<year>(?:19|20)\d{2})-(?P<num>.+)$'
+
+split:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+  # сколько изображений на каждую выборку предложить для ручной разметки (>=200 всего, >=100 в тесте)
+  annotation_sample: {test: 120, val: 60, train: 100}
+
+# ----------------------------------------------------------------------------
+# Служебная надпись камеры "ГД42 чч:мм:сс" (верхний левый угол)
+# ----------------------------------------------------------------------------
+camera_overlay:
+  roi: [0.0, 0.0, 0.26, 0.09]     # x0, y0, x1, y1 в долях кадра
+  bright_threshold: 200            # пиксели ярче порога внутри ROI считаются текстом надписи
+  max_text_fraction: 0.25          # если ярких пикселей больше - закрашиваем ROI медианным цветом
+  inpaint_radius: 3
+  overlap_margin_px: 12            # линия ближе к ROI, чем на столько пикселей => "возможное перекрытие"
+  line_regex: '(\d{2}:\d{2}:\d{2})|^[A-ZА-Я]{1,3}\s?\d{2}$'   # строки-надписи камеры, их выбрасываем
+
+preprocess:
+  clahe: true
+  clahe_clip: 2.0
+  clahe_tile: 8
+  max_side: 1600                   # большие кадры уменьшаем (скорость, M6)
+
+deskew:                            # выравнивание наклонной надписи (текст на листе обычно повёрнут на 30-70 градусов)
+  enabled: true
+  tophat_kernel: 11
+  k_sigma: 2.5
+  min_threshold: 18
+  dilate: 19
+  min_dots: 12                     # минимум точек/штрихов в блоке, чтобы считать его надписью
+  min_aspect: 1.6
+  min_confidence: 0.35             # ниже - поворот не применяется
+  min_angle_deg: 3.0
+  max_candidates: 2               # сколько кластеров угла пробовать, если плавка и лист не найдены
+
+quality:                           # пороги подбираются по валидации (см. колонки quality_* в CSV)
+  min_mean_brightness: 18          # ниже - кадр считается слишком тёмным
+  min_contrast_std: 8
+  min_sharpness: 10                # дисперсия лапласиана
+
+# ----------------------------------------------------------------------------
+# OCR
+# ----------------------------------------------------------------------------
+easyocr:
+  languages: [en]                  # кириллические двойники всё равно сводятся к латинице
+  gpu: false
+  model_dir: models/easyocr        # веса CRAFT и распознавателя лежат в проекте (NFR-02)
+
+detector:                          # параметры детектора CRAFT (EasyOCR)
+  canvas_size: 1280
+  mag_ratio: 1.0
+  text_threshold: 0.6
+  low_text: 0.3
+  link_threshold: 0.4
+  width_ths: 0.8
+  slope_ths: 0.3
+  ycenter_ths: 0.5
+  height_ths: 0.6
+  add_margin: 0.1
+  min_size: 12
+  dotted_retry: true               # если строк мало - повторить на "склеенном" (morph close) изображении
+  min_boxes_before_retry: 2
+
+crop:
+  pad_ratio: 0.18                  # поля вокруг рамки строки, доля высоты
+  square_rotations_if_aspect_below: 1.6   # у "квадратных" рамок пробуем 0/90/180/270
+
+b1:                                # базовый вариант (без дообучения)
+  rotation_info: [180]            # после выравнивания остаётся только вариант 'вверх ногами'
+  allowlist: null                  # null = без ограничения алфавита
+  batch_size: 8
+
+recognizer:
+  img_h: 64
+  max_width: 1280
+  # Символы, которые умеет читать дообученный распознаватель (регистр верхний, двойники кириллицы -> латиница)
+  charset: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZБГДЖЗИЙЛПФЦЧШЩЪЫЬЭЮЯ-/.,:;()+% "
+  k1: {epochs: 25, batch_size: 32, lr_head: 1.0e-3, lr_body: 1.0e-4, freeze_epochs: 2, weight_decay: 1.0e-4}
+  k2: {epochs: 60, batch_size: 32, lr: 1.0e-3, weight_decay: 1.0e-4}
+  weights:
+    k1: models/k1_recognizer.pt
+    k2: models/k2_recognizer.pt
+  type_classifier: models/type_classifier.pt
+
+weak_labels:                       # псевдоразметка строк из имён файлов (только train/val!)
+  min_similarity: 0.62
+
+# ----------------------------------------------------------------------------
+# Разбор полей по типам маркировки (п. 4.2 ТЗ). Шаблоны основаны на 10 примерах из
+# презентации - ПОСЛЕ ИНВЕНТАРИЗАЦИИ АРХИВА ИХ НУЖНО УТОЧНИТЬ ПО РАЗМЕЧЕННЫМ КАДРАМ.
+#   pattern     - регулярное выражение; значение = группы, склеенные format (или группа 1)
+#   weight      - вклад поля в определение типа
+#   required    - без поля автоматическое принятие запрещено
+#   heuristic   - поле ищется по "одинокому" числу в строке; уверенность снижается
+#   {{слово}}   - слово автоматически приводится к канонической форме (для кириллицы)
+#   digitify    - перед поиском буквы-двойники цифр (O->0, I->1, S->5, B->8...) заменяются;
+#                 'tail' - заменяются все символы, кроме первого в слове (для номеров вида Z31397)
+# ----------------------------------------------------------------------------
+types:
+  severstal:
+    title: 'ПАО «Северсталь»'
+    keywords: ['SEVERSTAL', 'СЕВЕРСТАЛЬ']
+    final_sheet: roll_sheet
+    min_lines: 3
+    fields:
+      order:      {pattern: '(?<![\d/])(\d{1,2}/\d{1,2}-\d{3,5})(?!\d)', weight: 1.0}
+      grade:      {kind: dictionary, weight: 0.5}
+      melt:       {pattern: '(?<![\dA-Z/.,-])(\d{6})(?![\dA-Z/.,-])', weight: 2.0, required: true, digitify: true}
+      roll_sheet: {pattern: '(?<![\dA-Z/])(\d{4})\s*-\s*(\d{1,3})(?![\dA-Z])', stacked_pattern: '^\s*(\d{4})\s+(\d{1,2})\s*$', format: '{0}-{1}', weight: 2.0, required: true, digitify: true}
+      dims:       {kind: dims, weight: 0.5}
+  mmk:
+    title: 'ММК'
+    keywords: ['MMK', 'ММК']
+    final_sheet: roll_sheet
+    min_lines: 3
+    fields:
+      grade:      {kind: dictionary, weight: 0.5}
+      melt:       {pattern: '(?<!\d)((?:19|20)\d{2})\s*-\s*([A-Z]\d{5,7})(?!\d)', format: '{0}-{1}', weight: 2.0, required: true}
+      batch:      {pattern: '(?:[A-Z]\d{5,7}\s+|^\s*)(\d{2,3})\s*$', heuristic: true, weight: 0.5}
+      roll_sheet: {pattern: '(?<![\dA-Z])(\d{5})\s*-\s*(\d{4})(?![\dA-Z])', format: '{0}-{1}', weight: 2.0, required: true, digitify: true}
+      dims:       {kind: dims, weight: 0.5}
+      code:       {pattern: '(?<!\d)(\d{10})(?!\d)', weight: 0.3}
+      weight:     {pattern: 'BEC\s*(\d{3,5})', weight: 0.3}
+      version:    {pattern: '{{ИСПОЛНЕНИЕ}}\s*(\d)', weight: 0.3}
+  ural:
+    title: 'АО «Уральская Сталь»'
+    keywords: ['УРАЛЬСКАЯ СТАЛЬ']
+    final_sheet: sheet            # номер листа - последнее число в строке с плавкой (проверено по фото)
+    min_lines: 2
+    fields:
+      order:      {pattern: '(?<!\d)(\d{10})(?!\d)', weight: 0.5}
+      grade:      {kind: dictionary, weight: 0.5}
+      melt:       {pattern: '(?<![A-Z\d])([ZV]\d{5})(?!\d)', weight: 2.0, required: true, digitify: tail}
+      batch:      {pattern: '(?<![A-Z\d])[ZV]\d{5}\s+(\d{4})(?!\d)', weight: 0.3}
+      sheet:      {pattern: '(?<![A-Z\d])[ZV]\d{5}\b.*?(?<!\d)(\d{1,3})\s*$', weight: 1.0, required: true}
+      dims:       {kind: dims, spaced: true, weight: 0.5}
+      ceq:        {pattern: 'C[ЭE3]KB\s*C?[.,:]?\s*(\d{2})', weight: 0.5}
+      pcm:        {pattern: 'PCM\s*P?[.,:]?\s*(\d{2})', weight: 0.5}
+
+type_detection:
+  min_score: 2.0                   # ниже - тип "unknown"
+
+steel_grades:                      # словарь марок стали; дополняйте по результатам разметки
+  - 'К56'
+  - 'К60'
+  - 'К60 D'
+  - 'К56-2'
+  - '10Г2ФБЮ'
+  - '17Г1С-У'
+  - '09Г2С'
+grade_max_edit_distance: 1
+
+# ----------------------------------------------------------------------------
+# Проверки значений
+# ----------------------------------------------------------------------------
+checks:
+  melt_year: [2015, 2027]
+  dims_range:
+    thickness: [3, 80]
+    width: [1000, 4500]
+    length: [5000, 14000]
+
+# ----------------------------------------------------------------------------
+# Уверенность и статусы
+# ----------------------------------------------------------------------------
+status:
+  accept_threshold: 0.85           # перекрывается файлом models/calibration_<engine>.json после `calibrate`
+  target_selective_accuracy: 0.80  # M5
+  target_min_coverage: 0.30        # M5
+  border_margin_px: 4              # строка ближе к краю кадра => "неполная надпись"
+  min_text_len_for_border_flag: 3
+
+orientation:
+  rotations: [0, 180]
+
+reference:
+  not_found_share: 0.2             # доля листов, которые `make-reference` исключает для имитации "нет в системе"

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+data/raw/images/*
+data/processed/*
+!data/**/.gitkeep
+outputs/*
+!outputs/.gitkeep
+models/easyocr/*
+*.egg-info/
+.ipynb_checkpoints/

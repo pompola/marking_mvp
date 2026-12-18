@@ -1,0 +1,11 @@
+{
+  "threshold": 1.01,
+  "val_accuracy": NaN,
+  "val_coverage": 0.0,
+  "n_accepted": 0,
+  "note": "точность 80% на валидации недостижима - автопринятие отключено",
+  "target_accuracy": 0.8,
+  "engine": "k1",
+  "calibrated_on": "val",
+  "target_coverage": 0.3
+}
